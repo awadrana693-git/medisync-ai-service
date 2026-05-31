@@ -246,9 +246,9 @@ def get_generic_from_db(drug_name: str):
         cur = conn.cursor()
         # بحث في drug_name_mappings (الـ Schema المتفق عليه)
         cur.execute("""
-            SELECT active_ingredient
-            FROM drug_name_mappings
-            WHERE LOWER(REGEXP_REPLACE(local_name, '[^a-zA-Z0-9\u0600-\u06FF]', '', 'g')) = %s
+            SELECT "ActiveIngredient"
+            FROM "DrugNameMappings"
+            WHERE LOWER(REGEXP_REPLACE("LocalName", '[^a-zA-Z0-9\u0600-\u06FF]', '', 'g')) = %s
             LIMIT 1
         """, (normalized,))
         result = cur.fetchone()
@@ -278,6 +278,17 @@ def dict_insert(brand: str, generic: str, source: str, confidence: float):
     try:
         cur = conn.cursor()
         cur.execute("""
+            CREATE TABLE IF NOT EXISTS drug_dictionary (
+                id              SERIAL PRIMARY KEY,
+                brand_name      VARCHAR(255) NOT NULL,
+                generic_name    VARCHAR(255) NOT NULL,
+                normalized_name VARCHAR(255) NOT NULL UNIQUE,
+                source          VARCHAR(50)  NOT NULL,
+                confidence      FLOAT        NOT NULL DEFAULT 0.7,
+                created_at      TIMESTAMP    DEFAULT NOW()
+            )
+       """)
+        cur.execute("""
             INSERT INTO drug_dictionary
                 (brand_name, generic_name, normalized_name, source, confidence)
             VALUES (%s, %s, %s, %s, %s)
@@ -297,11 +308,18 @@ def get_all_local_names():
     try:
         cur = conn.cursor()
         cur.execute("""
-            SELECT local_name FROM drug_name_mappings
-            UNION
-            SELECT brand_name FROM drug_dictionary
+            SELECT "LocalName" FROM "DrugNameMappings"
         """)
-        return [r[0] for r in cur.fetchall()]
+        names = [r[0] for r in cur.fetchall()]
+ 
+        # يضيف كمان من drug_dictionary لو موجود
+        try:
+            cur.execute("SELECT brand_name FROM drug_dictionary")
+            names += [r[0] for r in cur.fetchall()]
+        except Exception:
+            pass
+ 
+        return names
     except Exception as e:
         print(f"⚠️  get_all_local_names error: {e}")
         return []
@@ -320,7 +338,7 @@ def translate_drug(name: str) -> str:
     # 1. من قاعدة البيانات أولاً
     generic = get_generic_from_db(name)
     if generic:
-        return generic
+        return generic.lower()
  
     # 2. Fuzzy match
     brands = get_all_local_names()
@@ -330,7 +348,7 @@ def translate_drug(name: str) -> str:
             generic = get_generic_from_db(match[0])
             if generic:
                 dict_insert(name, generic, "fuzzy", round(match[1] / 100, 2))
-                return generic
+                return generic.lower()
  
     # 3. AI (Groq)
     try:
@@ -366,12 +384,12 @@ def check_interaction_in_db(drug1: str, drug2: str):
     try:
         cur = conn.cursor()
         cur.execute("""
-            SELECT drug1_ingredient, drug2_ingredient,
-                   severity, description_ar, description_en,
-                   mechanism, alternatives, source, last_reviewed
-            FROM drug_interactions
-            WHERE (LOWER(drug1_ingredient) = LOWER(%s) AND LOWER(drug2_ingredient) = LOWER(%s))
-               OR (LOWER(drug1_ingredient) = LOWER(%s) AND LOWER(drug2_ingredient) = LOWER(%s))
+            SELECT "Drug1Ingredient", "Drug2Ingredient",
+                   "Severity", "DescriptionAr", "DescriptionEn",
+                   "Mechanism", "Alternatives", "Source", "LastReviewed"
+            FROM "DrugInteractions"
+            WHERE (LOWER("Drug1Ingredient") = LOWER(%s) AND LOWER("Drug2Ingredient") = LOWER(%s))
+               OR (LOWER("Drug1Ingredient") = LOWER(%s) AND LOWER("Drug2Ingredient") = LOWER(%s))
             LIMIT 1
         """, (drug1, drug2, drug2, drug1))
         return cur.fetchone()
@@ -454,15 +472,16 @@ def ocr_with_google(image_path: str) -> tuple[str, float]:
  
  
 def ocr_with_easyocr(image_path: str) -> tuple[str, float]:
-    if not reader:
-        return "", 0.0
     """
     OCR بـ EasyOCR
     دقة عربي: 60-75% | Fallback لو Google Vision مش شغال
     Returns: (raw_text, avg_confidence)
     """
+
+    if not reader:
+        return "", 0.0
+    
     results = reader.readtext(image_path)
- 
     if not results:
         return "", 0.0
  
@@ -671,12 +690,18 @@ async def drug_info(drug_name: str):
     try:
         cur = conn.cursor()
         cur.execute("""
-            SELECT drug1_ingredient, drug2_ingredient,
-                   severity, description_ar, description_en,
-                   mechanism, alternatives, source, last_reviewed
-            FROM drug_interactions
-            WHERE LOWER(drug1_ingredient) = LOWER(%s)
-               OR LOWER(drug2_ingredient) = LOWER(%s)
+            SELECT "Drug1Ingredient", "Drug2Ingredient",
+                   "Severity", "DescriptionAr", "DescriptionEn",
+                   "Mechanism", "Alternatives", "Source", "LastReviewed"
+            FROM "DrugInteractions"
+            WHERE LOWER("Drug1Ingredient") = LOWER(%s)
+               OR LOWER("Drug2Ingredient") = LOWER(%s)
+            ORDER BY
+                CASE "Severity"
+                    WHEN 'HIGH'     THEN 1
+                    WHEN 'MODERATE' THEN 2
+                    WHEN 'LOW'      THEN 3
+                END
             LIMIT 50
         """, (generic_name, generic_name))
         results = cur.fetchall()
@@ -750,7 +775,7 @@ Extract drug names from the question and return ONLY JSON:
             )
     else:
         context = "لم يتم العثور على تفاعلات في قاعدة البيانات."
- 
+    # 4. رد الصيدلاني
     try:
         chat_response = groq_client.chat.completions.create(
             model="llama-3.3-70b-versatile",
@@ -787,8 +812,11 @@ Extract drug names from the question and return ONLY JSON:
 @app.get("/health")
 async def health_check():
     ocr_engine = "Google Cloud Vision" if vision_client else "EasyOCR"
-    return {"status": "ok", "service": "MediSync AI FastAPI"}
- 
+    return {
+        "status":     "ok",
+        "service":    "MediSync AI FastAPI",
+        "ocr_engine": ocr_engine
+    }
  
 # =====================================================
 # Run
