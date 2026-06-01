@@ -1,4 +1,4 @@
-import psycopg2
+import psycopg2 
 import uuid
 import json
  
@@ -6,13 +6,23 @@ import json
 # DB CONFIG — غيّر الـ password والـ port حسب بيئتك
 # لو على Railway: استخدم DATABASE_URL من environment
 # =====================================================
-DB_CONFIG = {
-    "host": "127.0.0.1",
-    "database": "medisync_db",
-    "user": "postgres",
-    "password": "123456789",
-    "port": "5432"
-}
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+DATABASE_URL = os.getenv("DATABASE_URL", "")
+
+if DATABASE_URL:
+    import urllib.parse as urlparse
+    url = urlparse.urlparse(DATABASE_URL)
+    DB_CONFIG = {
+        "host":     url.hostname,
+        "database": url.path[1:],
+        "user":     url.username,
+        "password": url.password,
+        "port":     url.port or 5432
+    }
  
 # =====================================================
 # Schema المتفق عليه في الـ Contract:
@@ -1806,7 +1816,7 @@ def add_interactions():
                 interaction_id,
                 drug1, drug2, severity,
                 desc_ar, desc_en, mechanism,
-                json.dumps(alternatives),
+                alternatives,
                 source, today
             ))
  
@@ -1817,6 +1827,7 @@ def add_interactions():
  
         except Exception as e:
             print(f"❌ Error inserting '{drug1}' + '{drug2}': {e}")
+            conn.rollback()
             errors += 1
  
     conn.commit()

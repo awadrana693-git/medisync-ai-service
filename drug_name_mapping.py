@@ -1,16 +1,27 @@
 import psycopg2
+import uuid
  
 # =====================================================
 # DB CONFIG — غيّر الـ password والـ port حسب بيئتك
 # لو على Railway: استخدم DATABASE_URL من environment
 # =====================================================
-DB_CONFIG = {
-    "host": "127.0.0.1",
-    "database": "medisync_db",
-    "user": "postgres",
-    "password": "123456789",
-    "port": "5432"
-}
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+DATABASE_URL= os.getenv("DATABASE_URL", "")
+
+if DATABASE_URL:
+    import urllib.parse as urlparse
+    url = urlparse.urlparse(DATABASE_URL)
+    DB_CONFIG = {
+        "host":     url.hostname,
+        "database": url.path[1:],
+        "user":     url.username,
+        "password": url.password,
+        "port":     url.port or 5432
+    }
  
 # =====================================================
 # Schema المتفق عليه في الـ Contract:
@@ -288,10 +299,10 @@ def add_mapping():
         try:
             cursor.execute("""
                 INSERT INTO "DrugNameMappings"
-                    ("LocalName", "GenericName", "ActiveIngredient", "Country", "Source")
-                VALUES (%s, %s, %s, %s, %s)
+                    ("Id","LocalName", "GenericName", "ActiveIngredient", "Country", "Source")
+                VALUES (%s, %s, %s, %s, %s,%s)
                 ON CONFLICT DO NOTHING
-            """, (local_name, generic_name, active_ingredient, country, source))
+            """, (str(uuid.uuid4()),local_name, generic_name, active_ingredient, country, source))
  
             if cursor.rowcount > 0:
                 inserted += 1
